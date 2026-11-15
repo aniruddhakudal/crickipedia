@@ -103,6 +103,11 @@ input:focus,select:focus{border-color:var(--green2);background:var(--surface);bo
 .hidden{display:none!important}
 .hint{background:#eef9f4;border-radius:14px;padding:14px 16px;font-size:.88rem;line-height:1.45;border:1px solid #d4eddf}
 .hint a,.hint button.link{color:var(--green);font-weight:700;background:none;border:0;padding:0;cursor:pointer;font-size:inherit}
+.field-msg{margin:8px 0 0;font-size:.85rem;font-weight:700;color:#b52e2e;line-height:1.45}
+.field-msg.field-msg-info{color:var(--green);font-weight:600}
+.field-msg button.link{color:inherit;font-weight:700;background:none;border:0;padding:0;cursor:pointer;font-size:inherit;text-decoration:underline}
+.field-error{outline:2px solid #e05252;outline-offset:3px;border-radius:14px}
+.receipt-status-error{color:#b52e2e;font-weight:700}
 .status-pill{display:inline-block;padding:8px 14px;border-radius:999px;font-size:.8rem;font-weight:800}
 .status-pending{background:#fff4d6;color:#8a5a00}
 .status-paid{background:#e8f7f0;color:var(--green)}
@@ -172,7 +177,18 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
 .roster-table td strong{font-weight:800;color:#071b16}
 .roster-table tr:last-child td{border-bottom:0}
 .roster-photo{width:40px;height:40px;border-radius:50%;object-fit:cover;background:#e8f0eb;display:block}
+.roster-photo-btn{border:0;padding:0;margin:0;background:transparent;cursor:pointer;border-radius:50%;line-height:0;display:block}
+.roster-photo-btn:focus-visible{outline:2px solid var(--green2);outline-offset:2px}
+.roster-photo-btn:hover .roster-photo{box-shadow:0 0 0 2px var(--green2)}
 .roster-photo-placeholder{width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#e0f5ea,#c5e8d4);color:var(--green);font-weight:800;font-size:.85rem;display:grid;place-items:center}
+.roster-photo-view{position:fixed;inset:0;z-index:1101;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(7,27,22,.55)}
+.roster-photo-view.hidden{display:none!important}
+.roster-photo-view-backdrop{position:absolute;inset:0}
+.roster-photo-view-dialog{position:relative;background:#fff;color:#0a2e24;border-radius:16px;padding:16px 16px 20px;max-width:min(420px,94vw);width:100%;box-shadow:0 12px 48px rgba(7,27,22,.22)}
+.roster-photo-view-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.roster-photo-view-head h4{margin:0;font-size:1rem;font-weight:800;color:#071b16}
+.roster-photo-view-body{display:flex;justify-content:center;align-items:center;max-height:min(70vh,520px);overflow:hidden;border-radius:12px;background:#eef4f1}
+.roster-photo-view-body img{max-width:100%;max-height:min(70vh,520px);width:auto;height:auto;object-fit:contain;display:block}
 .roster-status{display:inline-block;padding:4px 10px;border-radius:999px;font-size:.75rem;font-weight:800}
 .roster-status-confirmed{background:#e8f7f0;color:var(--green)}
 .roster-status-pending{background:#fff6e6;color:#9a6700}
@@ -248,12 +264,11 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
         <strong id="noticeTitle">Important</strong>
         <span id="noticeText"></span>
       </div>
-      <div class="hint hidden" id="dupHint"></div>
       <div class="card-head">
         <h3>Register in under a minute</h3>
         <p>Enter your details. We’ll save your spot and message you on WhatsApp.</p>
       </div>
-      <form id="regForm">
+      <form id="regForm" novalidate>
         <div class="form-section">
           <p class="form-section-title">Your details</p>
           <div class="row">
@@ -330,6 +345,7 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
             <input id="photoLater" type="file" accept="image/jpeg,image/png,image/webp,image/*">
             <input id="photoLaterCamera" type="file" accept="image/*" capture="user">
             <img id="previewLater" alt="">
+            <p class="muted" id="photoLaterStatus" style="margin-top:10px"></p>
           </div>
           <button class="btn ghost" type="button" id="anotherBtn">Register another player</button>
         </div>
@@ -373,6 +389,19 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
   </div>
 </div>
 
+<div class="roster-photo-view hidden" id="rosterPhotoView" role="dialog" aria-modal="true" aria-labelledby="rosterPhotoViewTitle">
+  <div class="roster-photo-view-backdrop" id="rosterPhotoViewBackdrop" tabindex="-1"></div>
+  <div class="roster-photo-view-dialog">
+    <div class="roster-photo-view-head">
+      <h4 id="rosterPhotoViewTitle">Player photo</h4>
+      <button type="button" class="roster-close" id="rosterPhotoViewCloseBtn" aria-label="Close">×</button>
+    </div>
+    <div class="roster-photo-view-body">
+      <img id="rosterPhotoViewImg" alt="">
+    </div>
+  </div>
+</div>
+
 <div class="sponsor-footer hidden" id="sponsorFooter" aria-label="Sponsors">
   <p class="sponsor-footer-title">Our sponsors</p>
   <div class="sponsor-carousel-mask">
@@ -395,10 +424,109 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
   var currentRecord = null;
   var skipSuccessPaymentQr = false;
   var photoFile = null;
+  var receiptUploadFile = null;
   var paymentCfg = null;
+
+  function compressImageFile(file, maxEdge, quality) {
+    return new Promise(function (resolve) {
+      if (!file || !String(file.type || "").startsWith("image/")) {
+        resolve(file);
+        return;
+      }
+      var img = new Image();
+      var url = URL.createObjectURL(file);
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        var w = img.naturalWidth || img.width;
+        var h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(file);
+          return;
+        }
+        var scale = Math.min(1, maxEdge / Math.max(w, h));
+        var cw = Math.max(1, Math.round(w * scale));
+        var ch = Math.max(1, Math.round(h * scale));
+        var canvas = document.createElement("canvas");
+        canvas.width = cw;
+        canvas.height = ch;
+        var ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(file);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, cw, ch);
+        canvas.toBlob(function (blob) {
+          if (!blob) {
+            resolve(file);
+            return;
+          }
+          var base = String(file.name || "image").replace(/\.[^.]+$/, "") + ".jpg";
+          resolve(new File([blob], base, { type: "image/jpeg", lastModified: Date.now() }));
+        }, "image/jpeg", quality);
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(url);
+        resolve(file);
+      };
+      img.src = url;
+    });
+  }
   var suppressPayPanels = false;
+  var mediaPollTimer = null;
   var all = [];
   var tournament = null;
+
+  function clearMediaPendingPoll() {
+    if (mediaPollTimer) {
+      clearInterval(mediaPollTimer);
+      mediaPollTimer = null;
+    }
+  }
+
+  function startMediaPendingPoll(record) {
+    clearMediaPendingPoll();
+    if (!record || !record._mediaPending) return;
+    if (!record._mediaPending.photo && !record._mediaPending.receipt) return;
+    var attempts = 0;
+    var maxAttempts = 24;
+    mediaPollTimer = setInterval(function () {
+      attempts += 1;
+      if (!currentRecord || currentRecord.id !== record.id) {
+        clearMediaPendingPoll();
+        return;
+      }
+      if (attempts >= maxAttempts) {
+        clearMediaPendingPoll();
+        if (record._mediaPending) {
+          delete record._mediaPending;
+          applySuccessMessage(record, false);
+          updatePayUi(record);
+        }
+        return;
+      }
+      C.api.lookup(tournament, record.phone, record.category).then(function (fresh) {
+        if (!fresh) return;
+        var pending = record._mediaPending || {};
+        var photoDone = !pending.photo || Boolean(String(fresh.photoUrl || "").trim());
+        var receiptDone = !pending.receipt ||
+          fresh.verificationStatus === "SUBMITTED" ||
+          fresh.verificationStatus === "REJECTED";
+        record.paymentStatus = fresh.paymentStatus;
+        record.verificationStatus = fresh.verificationStatus;
+        record.photoUrl = fresh.photoUrl;
+        record.receiptUrl = fresh.receiptUrl;
+        record.rejectReason = fresh.rejectReason;
+        if (photoDone) pending.photo = false;
+        if (receiptDone) pending.receipt = false;
+        if (!pending.photo && !pending.receipt) {
+          delete record._mediaPending;
+          clearMediaPendingPoll();
+        }
+        applySuccessMessage(record, false);
+        updatePayUi(record);
+      }).catch(function () { /* ignore */ });
+    }, 1500);
+  }
 
   function readBootstrap() {
     var el = document.getElementById("crickipedia-bootstrap");
@@ -651,6 +779,20 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
       document.getElementById("formReceiptImageLabelText").textContent = payment.receiptImage === "required"
         ? "Payment receipt screenshot *"
         : "Payment receipt screenshot (optional)";
+      var formReceipt = document.getElementById("formReceiptFile");
+      if (formReceipt && formReceipt.dataset.compressBound !== "1") {
+        formReceipt.dataset.compressBound = "1";
+        formReceipt.addEventListener("change", function (event) {
+          var picked = event.target.files[0];
+          if (!picked) {
+            receiptUploadFile = null;
+            return;
+          }
+          compressImageFile(picked, 1600, 0.85).then(function (compressed) {
+            receiptUploadFile = compressed;
+          });
+        });
+      }
     }
     if (upiField) {
       document.getElementById("formReceiptUpiLabelText").textContent = payment.receiptUpiRef === "required"
@@ -838,6 +980,7 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
 
   function applyProfilePhotoPreview(file) {
     photoFile = file || null;
+    if (photoFile) clearFieldErrors();
     var profilePreviewBtn = document.getElementById("profilePreviewBtn");
     var menu = document.getElementById("profilePhotoMenu");
     if (!photoFile || !profilePreviewBtn) return;
@@ -870,7 +1013,10 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
     function onPhotoFilePicked(event) {
       var file = event.target.files[0] || null;
       event.target.value = "";
-      if (file) applyProfilePhotoPreview(file);
+      if (!file) return;
+      compressImageFile(file, 1024, 0.82).then(function (compressed) {
+        applyProfilePhotoPreview(compressed);
+      });
     }
 
     photo.addEventListener("change", onPhotoFilePicked);
@@ -1022,7 +1168,10 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
     suppressPayPanels = !isReturning;
     document.getElementById("successTitle").textContent = isReturning ? "Welcome back" : "Registration complete";
     if (manual && !isReturning && skipSuccessPaymentQr) {
-      if (record.verificationStatus === "SUBMITTED") {
+      if (record._mediaPending && record._mediaPending.receipt) {
+        document.getElementById("successText").textContent =
+          "You’re registered. We’re saving your payment receipt — verification will start in a moment.";
+      } else if (record.verificationStatus === "SUBMITTED") {
         document.getElementById("successText").textContent =
           "You’re registered. Your payment receipt is with the organizer for verification.";
       } else if (record.verificationStatus === "REJECTED") {
@@ -1120,8 +1269,14 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
     var imgField = payment.receiptImage !== "hidden";
     var upiField = payment.receiptUpiRef !== "hidden";
     var alreadySubmitted = record.verificationStatus === "SUBMITTED";
-    var showReceiptFields = (imgField || upiField) && !alreadySubmitted;
+    var receiptSaving = record._mediaPending && record._mediaPending.receipt;
+    var showReceiptFields = (imgField || upiField) && !alreadySubmitted && !receiptSaving;
     var hideQr = skipSuccessPaymentQr;
+
+    if (receiptSaving && !alreadySubmitted && hideQr) {
+      box.classList.add("hidden");
+      return;
+    }
 
     if (hideQr && !showReceiptFields && record.verificationStatus !== "REJECTED") {
       box.classList.add("hidden");
@@ -1165,6 +1320,8 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
     var pill = document.getElementById("payPill");
     if (paid) {
       pill.textContent = "Confirmed";
+    } else if (record._mediaPending && record._mediaPending.receipt) {
+      pill.textContent = "Saving receipt…";
     } else if (record.verificationStatus === "SUBMITTED") {
       pill.textContent = "Receipt under review";
     } else if (record.verificationStatus === "REJECTED") {
@@ -1189,13 +1346,12 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
   var lastLookupClear = false;
   function checkDuplicate() {
     var phone = val("phone");
-    var hint = document.getElementById("dupHint");
     lastExisting = null;
     lastLookupPhone = "";
     lastLookupCategory = "";
     lastLookupClear = false;
     if (phone.length !== 10) {
-      hint.classList.add("hidden");
+      clearFieldErrors();
       return Promise.resolve(null);
     }
     var category = val("category");
@@ -1205,12 +1361,15 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
       lastLookupClear = !existing;
       lastExisting = existing;
       if (!existing) {
-        hint.classList.add("hidden");
+        var phoneLabel = document.getElementById("phone") && document.getElementById("phone").closest("label");
+        if (phoneLabel) phoneLabel.querySelectorAll(".field-msg-info").forEach(function (n) { n.remove(); });
         return null;
       }
-      hint.classList.remove("hidden");
       var catNote = category ? " in " + category : "";
-      hint.innerHTML = "This WhatsApp number is already registered" + catNote + ". <button type='button' class='link' id='openExisting'>View registration</button>";
+      showPhoneInlineInfo(
+        "This WhatsApp number is already registered" + catNote + ". " +
+        "<button type='button' class='link' id='openExisting'>View registration</button>"
+      );
       document.getElementById("openExisting").onclick = function () { showExisting(existing, true); };
       return existing;
     }).catch(function () { return null; });
@@ -1251,46 +1410,147 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
     });
   }
 
-  function showFormError(message) {
-    var hint = document.getElementById("dupHint");
-    hint.classList.remove("hidden");
-    hint.textContent = message;
-    hint.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  function clearFieldHighlights() {
+    document.querySelectorAll(".field-error").forEach(function (el) {
+      el.classList.remove("field-error");
+    });
+  }
+
+  function highlightField(target) {
+    clearFieldHighlights();
+    if (!target) return;
+    var el = typeof target === "string" ? document.getElementById(target) : target;
+    if (!el) return;
+    var wrap = el.closest(".profile-field, .form-section, label, .skills") || el;
+    wrap.classList.add("field-error");
+  }
+
+  function fieldErrorAnchor(target) {
+    var el = typeof target === "string" ? document.getElementById(target) : target;
+    if (!el) return null;
+    if (el.id === "skills") return el.closest("label");
+    if (el.id === "profilePreviewBtn") return el.closest(".profile-field");
+    if (el.id === "formReceiptFile") return document.getElementById("formReceiptImageLabel");
+    if (el.id === "formReceiptUpi") return document.getElementById("formReceiptUpiLabel");
+    if (el.getAttribute && el.getAttribute("data-custom-field")) return el.closest("label");
+    if (el.closest("label")) return el.closest("label");
+    if (el.closest(".profile-field")) return el.closest(".profile-field");
+    return el.parentElement;
+  }
+
+  function clearFieldErrors() {
+    document.querySelectorAll(".field-msg:not(.field-msg-info)").forEach(function (n) { n.remove(); });
+    clearFieldHighlights();
+  }
+
+  function showPhoneInlineInfo(html) {
+    clearFieldErrors();
+    var phone = document.getElementById("phone");
+    if (!phone) return;
+    var anchor = phone.closest("label");
+    if (!anchor) return;
+    anchor.querySelectorAll(".field-msg-info").forEach(function (n) { n.remove(); });
+    var msg = document.createElement("p");
+    msg.className = "field-msg field-msg-info";
+    msg.innerHTML = html;
+    anchor.appendChild(msg);
+  }
+
+  function showFieldError(message, target) {
+    clearFieldErrors();
+    highlightField(target);
+    var anchor = fieldErrorAnchor(target);
+    if (!anchor) return;
+    var msg = document.createElement("p");
+    msg.className = "field-msg";
+    msg.setAttribute("role", "alert");
+    msg.textContent = message;
+    anchor.appendChild(msg);
+    var scrollEl = typeof target === "string" ? document.getElementById(target) : target;
+    if (scrollEl && scrollEl.scrollIntoView) {
+      scrollEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
+  var builtinFieldIds = {
+    flatNumber: "flat",
+    dob: "dob",
+    jerseyNumber: "jersey",
+    jerseySize: "size",
+    sleeve: "sleeve",
+    cricheroes: "cricheroes",
+    instagram: "instagram",
+    category: "category"
+  };
+
+  function validateRegistrationForm() {
+    if (!val("name")) {
+      return { message: "Please enter your full name.", target: "name" };
+    }
+    var phone = val("phone");
+    if (!/^\d{10}$/.test(phone)) {
+      return { message: "Enter a valid 10-digit WhatsApp number.", target: "phone" };
+    }
+    if (!document.querySelector('input[name="skill"]:checked')) {
+      return { message: "Please choose your playing skill.", target: "skills" };
+    }
+    var fields = C.normalizeFormFields(tournament.formFields, tournament.fields);
+    for (var i = 0; i < fields.length; i++) {
+      var field = fields[i];
+      if (field.mode !== "required") continue;
+      if (field.source === "custom") {
+        var customEl = document.querySelector('[data-custom-field="' + field.id + '"]');
+        var customVal = customEl ? customEl.value.trim() : "";
+        if (!customVal) {
+          return {
+            message: "Please fill in " + (field.label || field.id) + ".",
+            target: customEl || "orderedFormFields"
+          };
+        }
+        continue;
+      }
+      if (field.id === "photo") {
+        if (!photoFile) {
+          return { message: "Please add a profile photo.", target: "profilePreviewBtn" };
+        }
+        continue;
+      }
+      var inputId = builtinFieldIds[field.id];
+      if (inputId && !val(inputId)) {
+        var label = (C.BUILTIN_FIELD_LABELS && C.BUILTIN_FIELD_LABELS[field.id]) || field.id;
+        return { message: "Please enter " + label.toLowerCase() + ".", target: inputId };
+      }
+    }
+    if (paymentCfg && paymentCfg.mode === "manual_qr") {
+      var pay = paymentCfg.payment || {};
+      var receiptFile = receiptUploadFile || document.getElementById("formReceiptFile").files[0];
+      var receiptUpi = document.getElementById("formReceiptUpi").value.trim();
+      if (pay.receiptImage === "required" && !receiptFile) {
+        return {
+          message: "Please upload your payment receipt screenshot.",
+          target: "formReceiptFile"
+        };
+      }
+      if (pay.receiptUpiRef === "required" && !receiptUpi) {
+        return { message: "Please enter your UPI transaction ID.", target: "formReceiptUpi" };
+      }
+    }
+    return null;
   }
 
   document.getElementById("regForm").addEventListener("submit", async function (event) {
     event.preventDefault();
-    document.getElementById("dupHint").classList.add("hidden");
+    clearFieldErrors();
+    var validation = validateRegistrationForm();
+    if (validation) {
+      showFieldError(validation.message, validation.target);
+      return;
+    }
     var phone = val("phone");
     var category = val("category");
     var skill = document.querySelector('input[name="skill"]:checked')?.value;
-    var receiptFile = document.getElementById("formReceiptFile").files[0];
+    var receiptFile = receiptUploadFile || document.getElementById("formReceiptFile").files[0];
     var receiptUpi = document.getElementById("formReceiptUpi").value.trim();
-    if (fm("photo") === "required" && !photoFile) {
-      showFormError("Please add a profile photo.");
-      return;
-    }
-    if (fm("category") === "required" && !category) {
-      showFormError("Please select a category.");
-      return;
-    }
-    var existing = await checkDuplicate();
-    if (existing) {
-      var catNote = category ? " in " + category : "";
-      showFormError("This WhatsApp number is already registered" + catNote + ". Use “View registration” above the number field if you need your confirmation.");
-      return;
-    }
-    if (paymentCfg && paymentCfg.mode === "manual_qr") {
-      var pay = paymentCfg.payment || {};
-      if (pay.receiptImage === "required" && !receiptFile) {
-        showFormError("Please upload your payment receipt screenshot.");
-        return;
-      }
-      if (pay.receiptUpiRef === "required" && !receiptUpi) {
-        showFormError("Please enter your UPI transaction ID.");
-        return;
-      }
-    }
     var submitBtn = document.getElementById("submitBtn");
     var submitLabel = submitBtn.textContent;
     submitBtn.disabled = true;
@@ -1317,8 +1577,9 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
       C.clearDraft(tournament);
       document.getElementById("successEmoji").textContent = "✅";
       var record = result.record;
+      var mediaPending = result.mediaPending || {};
       var receiptOnForm = paymentCfg && paymentCfg.mode === "manual_qr" && (receiptFile || receiptUpi);
-      if (receiptOnForm && record.verificationStatus !== "SUBMITTED") {
+      if (receiptOnForm && record.verificationStatus !== "SUBMITTED" && !mediaPending.receipt) {
         submitBtn.textContent = "Uploading receipt…";
         try {
           record = await C.api.uploadReceipt(tournament, record.id, receiptFile, receiptUpi);
@@ -1335,12 +1596,16 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
           return;
         }
       }
-      if (photoFile && !record.photoUrl) {
+      if (photoFile && !record.photoUrl && !mediaPending.photo) {
         submitBtn.textContent = "Saving photo…";
         try {
           record = await sendPhoto(record, photoFile);
         } catch (photoErr) {
-          showFormError(photoErr.message || "Registration saved but photo upload failed. Use “View registration” and add your photo below.");
+          var photoStatus = document.getElementById("photoLaterStatus");
+          if (photoStatus) {
+            photoStatus.textContent = photoErr.message || "Photo upload failed. Try uploading again below.";
+            photoStatus.classList.add("receipt-status-error");
+          }
           currentRecord = record;
           skipSuccessPaymentQr = true;
           showExisting(record, false);
@@ -1350,29 +1615,80 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
           return;
         }
       }
+      record._mediaPending = {
+        photo: Boolean(mediaPending.photo),
+        receipt: Boolean(mediaPending.receipt)
+      };
+      if (!record._mediaPending.photo && !record._mediaPending.receipt) {
+        delete record._mediaPending;
+      }
       currentRecord = record;
       skipSuccessPaymentQr = true;
       showExisting(record, false);
       updatePayUi(record);
+      startMediaPendingPoll(record);
     } catch (err) {
-      showFormError(err.message || "Could not save. Try again.");
+      var msg = err.message || "Could not save. Try again.";
+      var errTarget = null;
+      if (err.status === 409) {
+        var catNote = category ? " in " + category : "";
+        showFieldError(
+          msg || ("This WhatsApp number is already registered" + catNote + "."),
+          "phone"
+        );
+        submitBtn.disabled = false;
+        submitBtn.textContent = submitLabel;
+        return;
+      }
+      if (/profile photo/i.test(msg)) errTarget = "profilePreviewBtn";
+      else if (/receipt image/i.test(msg)) errTarget = "formReceiptFile";
+      else if (/UPI transaction/i.test(msg)) errTarget = "formReceiptUpi";
+      else if (/category/i.test(msg)) errTarget = "category";
+      if (errTarget) showFieldError(msg, errTarget);
+      else showFieldError(msg, "name");
       submitBtn.disabled = false;
       submitBtn.textContent = submitLabel;
     }
+  });
+
+  document.getElementById("regForm").addEventListener("input", clearFieldErrors);
+  document.getElementById("regForm").addEventListener("change", function (event) {
+    if (event.target && event.target.type === "file") clearFieldErrors();
   });
 
   document.getElementById("submitReceiptBtn").addEventListener("click", async function () {
     if (!currentRecord) return;
     var file = document.getElementById("receiptFile").files[0];
     var upiRef = document.getElementById("receiptUpi").value.trim();
+    var status = document.getElementById("receiptStatus");
+    status.classList.remove("receipt-status-error");
+    var payment = (paymentCfg && paymentCfg.payment) || {};
+    if (payment.receiptImage === "required" && !file) {
+      status.textContent = "Please upload your payment receipt screenshot.";
+      status.classList.add("receipt-status-error");
+      document.getElementById("receiptFile").scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    if (payment.receiptUpiRef === "required" && !upiRef) {
+      status.textContent = "Please enter your UPI transaction ID.";
+      status.classList.add("receipt-status-error");
+      document.getElementById("receiptUpi").scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    if (!file && !upiRef) {
+      status.textContent = "Upload a receipt image or enter a UPI transaction ID.";
+      status.classList.add("receipt-status-error");
+      return;
+    }
     this.disabled = true;
     try {
       currentRecord = await C.api.uploadReceipt(tournament, currentRecord.id, file, upiRef);
       updatePayUi(currentRecord);
       applySuccessMessage(currentRecord, true);
-      document.getElementById("receiptStatus").textContent = "Receipt submitted — waiting for organizer approval.";
+      status.textContent = "Receipt submitted — waiting for organizer approval.";
     } catch (err) {
-      document.getElementById("receiptStatus").textContent = err.message || "Could not submit receipt.";
+      status.textContent = err.message || "Could not submit receipt.";
+      status.classList.add("receipt-status-error");
     } finally {
       this.disabled = false;
     }
@@ -1405,9 +1721,21 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
 
   async function applyPhotoLater(file) {
     if (!file || !currentRecord) return;
+    var status = document.getElementById("photoLaterStatus");
+    if (status) {
+      status.classList.remove("receipt-status-error");
+      status.textContent = "";
+    }
     laterPreview.src = URL.createObjectURL(file);
     laterPreview.style.display = "block";
-    currentRecord = await sendPhoto(currentRecord, file);
+    try {
+      currentRecord = await sendPhoto(currentRecord, file);
+    } catch (err) {
+      if (status) {
+        status.textContent = err.message || "Could not upload photo. Try again.";
+        status.classList.add("receipt-status-error");
+      }
+    }
   }
 
   function bindLaterPhotoInput(input) {
@@ -1444,17 +1772,34 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
   }
 
   function rosterPhotoCell(player) {
+    var name = String(player.name || "Player");
+    var src = "";
     if (player.photoUrl && player.photoRef) {
-      var src = C.api.playerPhotoImageUrl(tournament, player.photoRef);
-      return '<img class="roster-photo" alt="" src="' + C.escapeHtml(src) + '">';
+      src = C.api.playerPhotoImageUrl(tournament, player.photoRef);
+    } else if (player.photoUrl) {
+      src = C.resolvePhotoUrl(player.photoUrl) || "";
     }
-    if (player.photoUrl) {
-      var direct = C.resolvePhotoUrl(player.photoUrl);
-      if (direct) {
-        return '<img class="roster-photo" alt="" src="' + C.escapeHtml(direct) + '">';
-      }
+    if (src) {
+      return '<button type="button" class="roster-photo-btn" data-roster-photo-src="' + C.escapeHtml(src) + '" data-roster-photo-name="' + C.escapeHtml(name) + '" title="View photo" aria-label="View photo of ' + C.escapeHtml(name) + '">' +
+        '<img class="roster-photo" alt="" src="' + C.escapeHtml(src) + '"></button>';
     }
     return '<div class="roster-photo-placeholder" aria-hidden="true">' + C.escapeHtml(playerInitials(player.name)) + "</div>";
+  }
+
+  function openRosterPhotoView(src, name) {
+    if (!src) return;
+    document.getElementById("rosterPhotoViewTitle").textContent = name || "Player photo";
+    var img = document.getElementById("rosterPhotoViewImg");
+    img.alt = name ? "Photo of " + name : "Player photo";
+    img.src = src;
+    document.getElementById("rosterPhotoView").classList.remove("hidden");
+  }
+
+  function closeRosterPhotoView() {
+    document.getElementById("rosterPhotoView").classList.add("hidden");
+    var img = document.getElementById("rosterPhotoViewImg");
+    img.removeAttribute("src");
+    img.alt = "";
   }
 
   function rosterTabNames() {
@@ -1544,6 +1889,23 @@ html[data-ui-theme="dark"] .cricket-ui .aside-card .btn.stats-open:hover{
     if (!tab) return;
     rosterActiveTab = tab;
     renderRosterTabs();
+  });
+  document.getElementById("rosterBody").addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-roster-photo-src]");
+    if (!btn) return;
+    event.preventDefault();
+    openRosterPhotoView(btn.getAttribute("data-roster-photo-src"), btn.getAttribute("data-roster-photo-name"));
+  });
+  document.getElementById("rosterPhotoViewCloseBtn").addEventListener("click", closeRosterPhotoView);
+  document.getElementById("rosterPhotoViewBackdrop").addEventListener("click", closeRosterPhotoView);
+  document.getElementById("rosterPhotoView").addEventListener("click", function (event) {
+    if (event.target.id === "rosterPhotoView" || event.target.id === "rosterPhotoViewBackdrop") closeRosterPhotoView();
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape") return;
+    if (!document.getElementById("rosterPhotoView").classList.contains("hidden")) {
+      closeRosterPhotoView();
+    }
   });
 })();
 </script>

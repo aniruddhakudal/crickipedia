@@ -2,6 +2,7 @@
 -- Full reset (destructive). Run this file manually in SQL editor to recreate from scratch.
 -- App startup migrate() skips DROP statements so live data is not cleared on deploy.
 DROP TABLE IF EXISTS payments;
+DROP TABLE IF EXISTS registration_preferences;
 DROP TABLE IF EXISTS registrations;
 DROP TABLE IF EXISTS player_preferences;
 DROP TABLE IF EXISTS sponsors;
@@ -53,9 +54,23 @@ CREATE TABLE IF NOT EXISTS registrations (
   tournament_id BIGINT NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
   player_id BIGINT NOT NULL REFERENCES players(id),
   category VARCHAR(80),
+  participant_name VARCHAR(150),
+  participant_dob DATE,
+  participant_flat VARCHAR(30),
+  participant_photo_url TEXT,
+  participant_cricheroes_url TEXT,
+  participant_instagram_url TEXT,
   extra_fields JSONB NOT NULL DEFAULT '{}'::jsonb,
   status VARCHAR(30) NOT NULL DEFAULT 'PENDING_PAYMENT',
   registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS registration_preferences (
+  registration_id BIGINT PRIMARY KEY REFERENCES registrations(id) ON DELETE CASCADE,
+  skill VARCHAR(50) NOT NULL,
+  suggested_jersey_number INT,
+  jersey_size VARCHAR(10),
+  sleeve_type VARCHAR(20)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_registrations_active_player_category

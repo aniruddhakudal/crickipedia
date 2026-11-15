@@ -285,11 +285,36 @@ function rosterStatusLabel(row) {
   return "Reserved";
 }
 
+function participantDisplayFromRow(row) {
+  const name = String(row.participant_name || "").trim() || row.full_name || "";
+  const dob = row.participant_dob != null ? row.participant_dob : row.date_of_birth;
+  const flat =
+    row.participant_flat != null && String(row.participant_flat).trim() !== ""
+      ? row.participant_flat
+      : row.flat_number || "";
+  const photoUrl = String(row.participant_photo_url || "").trim() || row.photo_url || "";
+  const cricheroes = row.participant_cricheroes_url || row.cricheroes_url || "";
+  const instagram = row.participant_instagram_url || row.instagram_url || "";
+  const skill = row.reg_skill != null && String(row.reg_skill).trim() !== ""
+    ? row.reg_skill
+    : row.skill || "";
+  const jersey =
+    row.reg_jersey != null ? row.reg_jersey : row.suggested_jersey_number;
+  const size = row.reg_size != null && String(row.reg_size).trim() !== ""
+    ? row.reg_size
+    : row.jersey_size || "";
+  const sleeve = row.reg_sleeve != null && String(row.reg_sleeve).trim() !== ""
+    ? row.reg_sleeve
+    : row.sleeve_type || "";
+  return { name, dob, flat, photoUrl, cricheroes, instagram, skill, jersey, size, sleeve };
+}
+
 function rosterToClient(row) {
+  const p = participantDisplayFromRow(row);
   return {
-    name: row.full_name,
+    name: p.name,
     category: row.category || "",
-    photoUrl: row.photo_url || "",
+    photoUrl: p.photoUrl,
     photoRef: row.registration_number || "",
     registeredAt: row.registered_at,
     status: rosterStatusLabel(row)
@@ -329,22 +354,23 @@ function buildRegistrationClient(fields) {
 }
 
 function registrationToClient(row) {
+  const p = participantDisplayFromRow(row);
   return {
     id: row.registration_number,
     tournamentSlug: row.slug,
-    name: row.full_name,
-    dob: dateOnly(row.date_of_birth),
-    flat: row.flat_number || "",
+    name: p.name,
+    dob: dateOnly(p.dob),
+    flat: p.flat || "",
     phone: row.whatsapp_number,
-    skill: row.skill || "",
+    skill: p.skill || "",
     category: row.category || "",
-    jersey: row.suggested_jersey_number == null ? "" : String(row.suggested_jersey_number),
-    size: row.jersey_size || "",
-    sleeve: row.sleeve_type || "",
-    cricheroes: row.cricheroes_url || "",
-    instagram: row.instagram_url || "",
-    photoName: row.photo_url ? path.basename(row.photo_url) : "",
-    photoUrl: row.photo_url || "",
+    jersey: p.jersey == null ? "" : String(p.jersey),
+    size: p.size || "",
+    sleeve: p.sleeve || "",
+    cricheroes: p.cricheroes || "",
+    instagram: p.instagram || "",
+    photoName: p.photoUrl ? path.basename(p.photoUrl) : "",
+    photoUrl: p.photoUrl || "",
     createdAt: row.registered_at,
     paymentStatus: row.payment_status === "PAID" || row.status === "PAID" ? "PAID" : "PENDING",
     registrationStatus: row.status || "PENDING_PAYMENT",
@@ -448,6 +474,42 @@ async function migrate() {
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_registration_reversal
      ON ledger_entries (tournament_id, registration_id)
      WHERE source = 'registration_reversal' AND registration_id IS NOT NULL`
+  );
+  await query("ALTER TABLE registrations ADD COLUMN IF NOT EXISTS participant_name VARCHAR(150)");
+  await query("ALTER TABLE registrations ADD COLUMN IF NOT EXISTS participant_dob DATE");
+  await query("ALTER TABLE registrations ADD COLUMN IF NOT EXISTS participant_flat VARCHAR(30)");
+  await query("ALTER TABLE registrations ADD COLUMN IF NOT EXISTS participant_photo_url TEXT");
+  await query("ALTER TABLE registrations ADD COLUMN IF NOT EXISTS participant_cricheroes_url TEXT");
+  await query("ALTER TABLE registrations ADD COLUMN IF NOT EXISTS participant_instagram_url TEXT");
+  await query(
+    `CREATE TABLE IF NOT EXISTS registration_preferences (
+      registration_id BIGINT PRIMARY KEY REFERENCES registrations(id) ON DELETE CASCADE,
+      skill VARCHAR(50) NOT NULL,
+      suggested_jersey_number INT,
+      jersey_size VARCHAR(10),
+      sleeve_type VARCHAR(20)
+    )`
+  );
+  await query(
+    `UPDATE registrations r
+     SET participant_name = p.full_name,
+         participant_dob = p.date_of_birth,
+         participant_flat = p.flat_number,
+         participant_photo_url = p.photo_url,
+         participant_cricheroes_url = p.cricheroes_url,
+         participant_instagram_url = p.instagram_url
+     FROM players p
+     WHERE p.id = r.player_id
+       AND (r.participant_name IS NULL OR TRIM(r.participant_name) = '')`
+  );
+  await query(
+    `INSERT INTO registration_preferences (
+       registration_id, skill, suggested_jersey_number, jersey_size, sleeve_type
+     )
+     SELECT r.id, pref.skill, pref.suggested_jersey_number, pref.jersey_size, pref.sleeve_type
+     FROM registrations r
+     JOIN player_preferences pref ON pref.player_id = r.player_id
+     ON CONFLICT (registration_id) DO NOTHING`
   );
   const admins = require("./admins");
   await admins.migrateAdminTables(query);
@@ -672,6 +734,7 @@ module.exports = {
   settingsFromClient,
   buildRegistrationClient,
   registrationToClient,
+  participantDisplayFromRow,
   rosterToClient,
   loadTournament,
   loadTournamentByKeys,

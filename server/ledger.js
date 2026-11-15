@@ -55,7 +55,7 @@ async function ensureRegistrationCredit(query, slug, registrationId) {
   const loaded = await query(
     `SELECT r.id, r.tournament_id, r.registration_number, r.category,
             pay.amount, pay.receipt_url, pay.paid_at, pay.payment_status, pay.gateway,
-            p.full_name
+            r.participant_name, p.full_name
      FROM registrations r
      JOIN tournaments t ON t.id = r.tournament_id
      JOIN players p ON p.id = r.player_id
@@ -84,7 +84,8 @@ async function ensureRegistrationCredit(query, slug, registrationId) {
   }
 
   const category = row.category ? ` (${row.category})` : "";
-  const description = `Registration — ${row.full_name || "Player"}${category}`;
+  const displayName = String(row.participant_name || "").trim() || row.full_name || "Player";
+  const description = `Registration — ${displayName}${category}`;
   const amount = roundMoney(row.amount);
   const occurredAt = row.paid_at || new Date();
   const attachmentUrl = row.receipt_url || "";
@@ -134,7 +135,7 @@ async function reverseRegistrationCredit(query, tournamentId, registrationId) {
   if (existingReversal.rows[0]) return existingReversal.rows[0].id;
 
   const reg = await query(
-    `SELECT r.registration_number, r.category, p.full_name,
+    `SELECT r.registration_number, r.category, r.participant_name, p.full_name,
             pay.payment_status, pay.amount
      FROM registrations r
      JOIN players p ON p.id = r.player_id
@@ -159,7 +160,8 @@ async function reverseRegistrationCredit(query, tournamentId, registrationId) {
     description = `Reversal — ${creditRow.description}`;
   } else {
     const category = regRow.category ? ` (${regRow.category})` : "";
-    description = `Reversal — Registration removed — ${regRow.full_name || "Player"}${category} · ${regRow.registration_number}`;
+    const displayName = String(regRow.participant_name || "").trim() || regRow.full_name || "Player";
+    description = `Reversal — Registration removed — ${displayName}${category} · ${regRow.registration_number}`;
   }
 
   const inserted = await query(

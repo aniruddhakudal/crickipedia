@@ -14,6 +14,7 @@ const whatsapp = require("./whatsapp");
 const admins = require("./admins");
 const srplStats = require("./stats/srpl");
 const ledger = require("./ledger");
+const pendingUploads = require("./pendingUploads");
 
 const PORT = Number(process.env.PORT || 3000);
 const ADMIN_USERNAME = process.env.ADMIN_USERNAME || "admin";
@@ -79,6 +80,25 @@ function firstUploadedFile(req, fieldName) {
   return list && list[0] ? list[0] : null;
 }
 
+function snapshotUploadedFile(file) {
+  if (!file) return null;
+  if (file.buffer && file.buffer.length) {
+    return {
+      buffer: Buffer.from(file.buffer),
+      originalname: file.originalname || "upload.jpg",
+      mimetype: file.mimetype || "image/jpeg"
+    };
+  }
+  if (file.path && fs.existsSync(file.path)) {
+    return {
+      buffer: fs.readFileSync(file.path),
+      originalname: file.originalname || path.basename(file.path),
+      mimetype: file.mimetype || "image/jpeg"
+    };
+  }
+  return null;
+}
+
 async function deleteRegistrationForTournament(tournamentId, registrationNumber) {
   await db.query(
     "DELETE FROM registrations WHERE tournament_id = $1 AND registration_number = $2",
@@ -86,14 +106,10 @@ async function deleteRegistrationForTournament(tournamentId, registrationNumber)
   );
 }
 
-async function persistPlayerPhotoForPhone(phone, file) {
-  const playerRow = await db.query("SELECT id FROM players WHERE whatsapp_number = $1", [phone]);
-  if (!playerRow.rows[0]) {
-    throw new Error("Player record missing after registration");
-  }
-  const photoUrl = await photoStorage.savePlayerPhoto(playerRow.rows[0].id, file);
-  await db.query("UPDATE players SET photo_url = $2, updated_at = NOW() WHERE id = $1", [
-    playerRow.rows[0].id,
+async function persistRegistrationPhoto(registrationId, file) {
+  const photoUrl = await photoStorage.saveRegistrationPhoto(registrationId, file);
+  await db.query("UPDATE registrations SET participant_photo_url = $2 WHERE id = $1", [
+    registrationId,
     photoUrl
   ]);
   return photoUrl;
@@ -673,13 +689,18 @@ function tournamentPaymentMode(tournament) {
 
 const REGISTRATION_CLIENT_SELECT = `
   SELECT r.registration_number, r.category, r.extra_fields, r.status, r.registered_at,
+         r.participant_name, r.participant_dob, r.participant_flat, r.participant_photo_url,
+         r.participant_cricheroes_url, r.participant_instagram_url,
          t.slug, p.full_name, p.date_of_birth, p.flat_number, p.whatsapp_number, p.photo_url,
          p.cricheroes_url, p.instagram_url,
+         rp.skill AS reg_skill, rp.suggested_jersey_number AS reg_jersey,
+         rp.jersey_size AS reg_size, rp.sleeve_type AS reg_sleeve,
          pref.skill, pref.suggested_jersey_number, pref.jersey_size, pref.sleeve_type,
          pay.payment_status, pay.verification_status, pay.receipt_url, pay.receipt_upi_ref, pay.reject_reason
   FROM registrations r
   JOIN tournaments t ON t.id = r.tournament_id
   JOIN players p ON p.id = r.player_id
+  LEFT JOIN registration_preferences rp ON rp.registration_id = r.id
   LEFT JOIN player_preferences pref ON pref.player_id = p.id
   LEFT JOIN payments pay ON pay.registration_id = r.id`;
 
@@ -721,6 +742,7 @@ async function findActiveRegistrationByPhone(slug, phone, category) {
 async function findRegistrationPayment(slug, registrationNumber) {
   const result = await db.query(
     `SELECT r.id AS registration_id, r.registration_number, r.status AS registration_status,
+            r.participant_name,
             pay.id AS payment_id, pay.amount, pay.payment_status, pay.gateway_order_id,
             p.full_name, p.whatsapp_number,
             t.name AS tournament_name, t.entry_fee
@@ -862,14 +884,17 @@ mountTournamentRoute("get", "/registrations/:id/photo-image", async (req, res) =
       return;
     }
     const found = await db.query(
-      `SELECT p.photo_url
+      `SELECT r.participant_photo_url, p.photo_url
        FROM registrations r
        JOIN tournaments t ON t.id = r.tournament_id
        JOIN players p ON p.id = r.player_id
        WHERE t.slug = $1 AND r.registration_number = $2`,
       [loaded.row.slug, req.params.id]
     );
-    const photoUrl = found.rows[0] ? found.rows[0].photo_url : "";
+    const row = found.rows[0];
+    const photoUrl = row
+      ? String(row.participant_photo_url || "").trim() || row.photo_url || ""
+      : "";
     if (!photoUrl) {
       res.status(404).end();
       return;
@@ -1046,7 +1071,10 @@ mountTournamentRoute("get", "/roster", async (req, res) => {
     const slug = loaded.row.slug;
     const result = await db.query(
       `SELECT r.registration_number, r.category, r.status, r.registered_at,
-              p.full_name, p.photo_url,
+              r.participant_name, r.participant_dob, r.participant_flat, r.participant_photo_url,
+              r.participant_cricheroes_url, r.participant_instagram_url,
+              p.full_name, p.photo_url, p.date_of_birth, p.flat_number,
+              p.cricheroes_url, p.instagram_url,
               pay.payment_status, pay.verification_status
        FROM registrations r
        JOIN tournaments t ON t.id = r.tournament_id
@@ -1219,19 +1247,8 @@ mountTournamentRoute(
       }
     }
 
-    const priorReg = await findActiveRegistrationByPhone(slug, phone, category);
-    if (priorReg) {
-      res.status(409).json({ error: duplicateRegistrationMessage(category) });
-      return;
-    }
-
     const photoMode = settingsUtil.fieldModeForTournament(loaded.tournament, "photo");
-    const playerPhotoRow = await db.query(
-      "SELECT photo_url FROM players WHERE whatsapp_number = $1",
-      [phone]
-    );
-    const storedPhotoUrl = playerPhotoRow.rows[0] ? playerPhotoRow.rows[0].photo_url || "" : "";
-    if (photoMode === "required" && !storedPhotoUrl && !photoFile) {
+    if (photoMode === "required" && !photoFile) {
       res.status(400).json({ error: "Profile photo is required" });
       return;
     }
@@ -1243,6 +1260,7 @@ mountTournamentRoute(
       );
       let playerId;
       let photoUrl = "";
+      const jerseyNum = Number.isFinite(jersey) ? jersey : null;
       if (player.rows[0]) {
         playerId = player.rows[0].id;
         const dup = await client.query(
@@ -1259,18 +1277,6 @@ mountTournamentRoute(
         if (dup.rows[0]) {
           return { duplicate: true };
         }
-        const updated = await client.query(
-          `UPDATE players
-           SET full_name = $2, date_of_birth = COALESCE($3, date_of_birth),
-               flat_number = COALESCE($4, flat_number),
-               cricheroes_url = COALESCE($5, cricheroes_url),
-               instagram_url = COALESCE($6, instagram_url),
-               updated_at = NOW()
-           WHERE id = $1
-           RETURNING photo_url`,
-          [playerId, name, dob, flat || null, cricheroes, instagram]
-        );
-        photoUrl = updated.rows[0].photo_url || "";
       } else {
         player = await client.query(
           `INSERT INTO players (full_name, date_of_birth, flat_number, whatsapp_number, cricheroes_url, instagram_url)
@@ -1279,23 +1285,35 @@ mountTournamentRoute(
         );
         playerId = player.rows[0].id;
         photoUrl = player.rows[0].photo_url || "";
+        await client.query(
+          `INSERT INTO player_preferences (player_id, skill, suggested_jersey_number, jersey_size, sleeve_type)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (player_id) DO UPDATE SET
+             skill = EXCLUDED.skill,
+             suggested_jersey_number = COALESCE(EXCLUDED.suggested_jersey_number, player_preferences.suggested_jersey_number),
+             jersey_size = COALESCE(EXCLUDED.jersey_size, player_preferences.jersey_size),
+             sleeve_type = COALESCE(EXCLUDED.sleeve_type, player_preferences.sleeve_type)`,
+          [playerId, skill, jerseyNum, size, sleeve]
+        );
       }
 
-      await client.query(
-        `INSERT INTO player_preferences (player_id, skill, suggested_jersey_number, jersey_size, sleeve_type)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (player_id) DO UPDATE SET
-           skill = EXCLUDED.skill,
-           suggested_jersey_number = COALESCE(EXCLUDED.suggested_jersey_number, player_preferences.suggested_jersey_number),
-           jersey_size = COALESCE(EXCLUDED.jersey_size, player_preferences.jersey_size),
-           sleeve_type = COALESCE(EXCLUDED.sleeve_type, player_preferences.sleeve_type)`,
-        [playerId, skill, Number.isFinite(jersey) ? jersey : null, size, sleeve]
-      );
-
       const registration = await client.query(
-        `INSERT INTO registrations (registration_number, tournament_id, player_id, category, extra_fields, status)
-         VALUES ($1, $2, $3, $4, $5::jsonb, 'PENDING_PAYMENT') RETURNING id, registered_at`,
-        [registrationNumber, loaded.row.id, playerId, category || null, JSON.stringify(extraFields)]
+        `INSERT INTO registrations (
+           registration_number, tournament_id, player_id, category, extra_fields, status,
+           participant_name, participant_dob, participant_flat,
+           participant_cricheroes_url, participant_instagram_url
+         )
+         VALUES ($1, $2, $3, $4, $5::jsonb, 'PENDING_PAYMENT', $6, $7, $8, $9, $10)
+         RETURNING id, registered_at`,
+        [
+          registrationNumber, loaded.row.id, playerId, category || null, JSON.stringify(extraFields),
+          name, dob, flat || null, cricheroes, instagram
+        ]
+      );
+      await client.query(
+        `INSERT INTO registration_preferences (registration_id, skill, suggested_jersey_number, jersey_size, sleeve_type)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [registration.rows[0].id, skill, jerseyNum, size, sleeve]
       );
       const gateway = payMode === "manual_qr" ? "MANUAL_QR" : payMode === "razorpay" ? "RAZORPAY" : "DEMO";
       await client.query(
@@ -1321,55 +1339,14 @@ mountTournamentRoute(
       return;
     }
 
-    const tournamentId = loaded.row.id;
-    let finalPhotoUrl = saved.photoUrl;
-    try {
-      if (photoFile) {
-        finalPhotoUrl = await withUploadRetry(
-          () => persistPlayerPhotoForPhone(phone, photoFile),
-          3
-        );
-      }
-      if (photoMode === "required" && !finalPhotoUrl) {
-        throw new Error("Profile photo could not be saved");
-      }
-
-      if (payMode === "manual_qr") {
-        const paymentSettings = settingsUtil.mergePaymentSettings(loaded.tournament);
-        const allowImage = paymentSettings.receiptImage !== "hidden";
-        const allowUpi = paymentSettings.receiptUpiRef !== "hidden";
-        const hasReceiptPayload = (receiptFile && allowImage) || (upiRef && allowUpi);
-        if (hasReceiptPayload) {
-          let receiptUrl = null;
-          if (receiptFile && allowImage) {
-            receiptUrl = await withUploadRetry(
-              () => photoStorage.saveReceipt(saved.registrationId, receiptFile),
-              3
-            );
-          }
-          await db.query(
-            `UPDATE payments
-             SET receipt_url = COALESCE($2, receipt_url),
-                 receipt_upi_ref = CASE WHEN $3::text IS NOT NULL AND $3 <> '' THEN $3 ELSE receipt_upi_ref END,
-                 verification_status = 'SUBMITTED',
-                 reject_reason = NULL,
-                 gateway = 'MANUAL_QR'
-             WHERE registration_id = $1`,
-            [saved.registrationId, receiptUrl, allowUpi ? upiRef : null]
-          );
-          await db.query(
-            "UPDATE registrations SET status = 'RECEIPT_SUBMITTED' WHERE id = $1",
-            [saved.registrationId]
-          );
-          verificationStatus = "SUBMITTED";
-        }
-      }
-    } catch (postErr) {
-      await deleteRegistrationForTournament(tournamentId, registrationNumber);
-      res.status(500).json({
-        error: postErr.message || "Registration could not be completed. Please try again."
-      });
-      return;
+    const paymentSettings = settingsUtil.mergePaymentSettings(loaded.tournament);
+    const allowImage = paymentSettings.receiptImage !== "hidden";
+    const allowUpi = paymentSettings.receiptUpiRef !== "hidden";
+    const photoSnap = snapshotUploadedFile(photoFile);
+    const receiptSnap = snapshotUploadedFile(receiptFile);
+    const receiptQueued = (receiptSnap && allowImage) || (upiRef && allowUpi);
+    if (receiptQueued && payMode === "manual_qr") {
+      verificationStatus = "AWAITING_RECEIPT";
     }
 
     const record = db.buildRegistrationClient({
@@ -1386,13 +1363,30 @@ mountTournamentRoute(
       sleeve,
       cricheroes,
       instagram,
-      photoUrl: finalPhotoUrl,
+      photoUrl: "",
       registeredAt: saved.registeredAt,
       extraFields,
       verificationStatus
     });
-    res.status(201).json({ record });
+    const mediaPending = {
+      photo: Boolean(photoSnap),
+      receipt: Boolean(receiptQueued)
+    };
+    res.status(201).json({ record, mediaPending });
+
     setImmediate(() => {
+      pendingUploads
+        .enqueueRegistrationMedia(db, photoStorage, {
+          registrationId: saved.registrationId,
+          registrationNumber,
+          photoSnap,
+          receiptSnap,
+          upiRef,
+          paymentSettings
+        })
+        .catch((err) => {
+          console.error("Background media upload:", err.message);
+        });
       notifications.notifyReserved(loaded.tournament, record).catch((err) => {
         console.error("Reserved WhatsApp:", err.message);
       });
@@ -1416,10 +1410,9 @@ mountTournamentRoute("post", "/registrations/:id/photo", upload.single("photo"),
     }
     const slug = await resolveRouteSlug(req.params);
     const found = await db.query(
-      `SELECT p.id
+      `SELECT r.id
        FROM registrations r
        JOIN tournaments t ON t.id = r.tournament_id
-       JOIN players p ON p.id = r.player_id
        WHERE t.slug = $1 AND r.registration_number = $2`,
       [slug, req.params.id]
     );
@@ -1428,11 +1421,7 @@ mountTournamentRoute("post", "/registrations/:id/photo", upload.single("photo"),
       res.status(404).json({ error: "Registration not found" });
       return;
     }
-    const photoUrl = await photoStorage.savePlayerPhoto(found.rows[0].id, req.file);
-    await db.query("UPDATE players SET photo_url = $2, updated_at = NOW() WHERE id = $1", [
-      found.rows[0].id,
-      photoUrl
-    ]);
+    const photoUrl = await persistRegistrationPhoto(found.rows[0].id, req.file);
     res.json({ record: await findRegistration(slug, req.params.id), photoUrl });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -1552,7 +1541,7 @@ mountTournamentRoute("post", "/registrations/:id/payment-order", async (req, res
       name: row.tournament_name,
       description: `Registration ${row.registration_number}`,
       prefill: {
-        name: row.full_name || "",
+        name: String(row.participant_name || "").trim() || row.full_name || "",
         contact: row.whatsapp_number || ""
       }
     });
@@ -2020,7 +2009,7 @@ app.delete("/api/admin/tournaments/:slug", requireSuperadmin, async (req, res) =
 
 async function adminRegistrationAsset(slug, registrationNumber, field) {
   const result = await db.query(
-    `SELECT p.photo_url, pay.receipt_url
+    `SELECT r.participant_photo_url, p.photo_url, pay.receipt_url
      FROM registrations r
      JOIN tournaments t ON t.id = r.tournament_id
      JOIN players p ON p.id = r.player_id
@@ -2030,7 +2019,9 @@ async function adminRegistrationAsset(slug, registrationNumber, field) {
   );
   if (!result.rows[0]) return null;
   const row = result.rows[0];
-  if (field === "photo") return row.photo_url || "";
+  if (field === "photo") {
+    return String(row.participant_photo_url || "").trim() || row.photo_url || "";
+  }
   if (field === "receipt") return row.receipt_url || "";
   return "";
 }
@@ -2224,16 +2215,7 @@ app.get("/api/admin/tournaments/:slug/registrations", requireAdmin, requireTourn
       return;
     }
     const result = await db.query(
-      `SELECT r.registration_number, r.category, r.extra_fields, r.status, r.registered_at,
-              t.slug, p.full_name, p.date_of_birth, p.flat_number, p.whatsapp_number, p.photo_url,
-              p.cricheroes_url, p.instagram_url,
-              pref.skill, pref.suggested_jersey_number, pref.jersey_size, pref.sleeve_type,
-              pay.payment_status, pay.verification_status, pay.receipt_url, pay.receipt_upi_ref, pay.reject_reason
-       FROM registrations r
-       JOIN tournaments t ON t.id = r.tournament_id
-       JOIN players p ON p.id = r.player_id
-       LEFT JOIN player_preferences pref ON pref.player_id = p.id
-       LEFT JOIN payments pay ON pay.registration_id = r.id
+      `${REGISTRATION_CLIENT_SELECT}
        WHERE t.slug = $1
        ORDER BY r.registered_at DESC`,
       [req.params.slug]
@@ -2310,10 +2292,9 @@ app.post(
       }
       const registrationNumber = String(req.params.id || "").trim();
       const found = await db.query(
-        `SELECT p.id
+        `SELECT r.id
          FROM registrations r
          JOIN tournaments t ON t.id = r.tournament_id
-         JOIN players p ON p.id = r.player_id
          WHERE t.slug = $1 AND r.registration_number = $2`,
         [req.params.slug, registrationNumber]
       );
@@ -2322,11 +2303,7 @@ app.post(
         res.status(404).json({ error: "Registration not found" });
         return;
       }
-      const photoUrl = await photoStorage.savePlayerPhoto(found.rows[0].id, req.file);
-      await db.query("UPDATE players SET photo_url = $2, updated_at = NOW() WHERE id = $1", [
-        found.rows[0].id,
-        photoUrl
-      ]);
+      const photoUrl = await persistRegistrationPhoto(found.rows[0].id, req.file);
       res.json({ record: await findRegistration(req.params.slug, registrationNumber), photoUrl });
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -2441,13 +2418,19 @@ app.get("/api/admin/tournaments/:slug/registrations.csv", requireAdmin, requireT
     }
     const result = await db.query(
       `SELECT r.registration_number, r.category, r.extra_fields, r.status, r.registered_at,
-              t.slug, t.name AS tournament_name, p.full_name, p.date_of_birth, p.flat_number, p.whatsapp_number, p.photo_url,
+              t.slug, t.name AS tournament_name,
+              r.participant_name, r.participant_dob, r.participant_flat, r.participant_photo_url,
+              r.participant_cricheroes_url, r.participant_instagram_url,
+              p.full_name, p.date_of_birth, p.flat_number, p.whatsapp_number, p.photo_url,
               p.cricheroes_url, p.instagram_url,
+              rp.skill AS reg_skill, rp.suggested_jersey_number AS reg_jersey,
+              rp.jersey_size AS reg_size, rp.sleeve_type AS reg_sleeve,
               pref.skill, pref.suggested_jersey_number, pref.jersey_size, pref.sleeve_type,
               pay.payment_status
        FROM registrations r
        JOIN tournaments t ON t.id = r.tournament_id
        JOIN players p ON p.id = r.player_id
+       LEFT JOIN registration_preferences rp ON rp.registration_id = r.id
        LEFT JOIN player_preferences pref ON pref.player_id = p.id
        LEFT JOIN payments pay ON pay.registration_id = r.id
        WHERE t.slug = $1
@@ -2519,6 +2502,7 @@ async function start() {
     await db.seed();
     await admins.seedSuperadminFromEnv(db.query, ADMIN_USERNAME, ADMIN_PASSWORD);
     await photoStorage.init();
+    await pendingUploads.resumePendingUploads(db, photoStorage, settingsUtil);
   } catch (err) {
     console.error("Database/storage startup failed:", err.message);
     console.error("Fix DATABASE_URL on the server. /api/ping and WhatsApp webhook verify may still work.");
