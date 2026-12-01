@@ -130,7 +130,7 @@ th,td{padding:11px;border-bottom:1px solid var(--line);text-align:left;font-size
   <div class="tabs">
     <button class="btn tab on superadmin-only" type="button" data-tab="customize" id="tabCustomize">Customize</button>
     <button class="btn tab" type="button" data-tab="players" id="tabPlayers">Players</button>
-    <button class="btn tab superadmin-only" type="button" data-tab="ledger" id="tabLedger">Balance Sheet</button>
+    <button class="btn tab" type="button" data-tab="ledger" id="tabLedger">Balance Sheet</button>
     <button class="btn tab superadmin-only" type="button" data-tab="srplstats" id="tabSrplStats">Season stats (CSVs)</button>
     <span class="muted" id="roleBadge" style="margin-left:auto;font-size:13px;font-weight:700"></span>
   </div>
@@ -351,7 +351,7 @@ th,td{padding:11px;border-bottom:1px solid var(--line);text-align:left;font-size
     </div>
   </section>
 
-  <section id="ledger" class="hidden superadmin-only">
+  <section id="ledger" class="hidden">
     <div class="stats">
       <div class="stat">Credits<b id="ledgerCredits">₹0</b></div>
       <div class="stat">Expenses<b id="ledgerDebits">₹0</b></div>
@@ -360,7 +360,7 @@ th,td{padding:11px;border-bottom:1px solid var(--line);text-align:left;font-size
     <div class="panel">
       <div class="actions" style="margin-top:0">
         <a class="btn ghost" id="ledgerPublicLink" href="/balancesheet.html" target="_blank" rel="noopener">Open public page</a>
-        <button class="btn ghost" type="button" id="ledgerSyncBtn">Sync confirmed registrations</button>
+        <button class="btn ghost superadmin-only" type="button" id="ledgerSyncBtn">Sync confirmed registrations</button>
       </div>
       <h2 style="margin-top:12px">Add credit or expense</h2>
       <p class="muted">Manual entries for sponsors, refunds, ground rent, etc. Registration fees are credited automatically when you confirm a player.</p>
@@ -374,7 +374,7 @@ th,td{padding:11px;border-bottom:1px solid var(--line);text-align:left;font-size
         <label>Amount (₹)<input id="ledgerAmount" type="number" min="1" step="1" placeholder="500"></label>
         <label style="grid-column:1/-1">Description<input id="ledgerDescription" placeholder="e.g. Sponsor — ABC Corp"></label>
         <label>Date<input id="ledgerDate" type="date"></label>
-        <label>Receipt / bill (optional)<input id="ledgerFile" type="file" accept="image/*"></label>
+        <label style="grid-column:1/-1">Receipts (optional, up to 3)<input id="ledgerFiles" type="file" accept="image/*" multiple></label>
       </div>
       <button class="btn" type="button" id="ledgerAddBtn" style="margin-top:14px">Add entry</button>
       <h2 style="margin-top:24px">Ledger entries</h2>
@@ -597,14 +597,21 @@ th,td{padding:11px;border-bottom:1px solid var(--line);text-align:left;font-size
       }
       body.innerHTML = ledgerAdminRows.map(function (row) {
         var fileCell = "";
-        if (row.hasAttachment) {
-          var src = C.api.adminLedgerAttachmentUrl(current.slug, row.id);
-          fileCell = '<a href="' + C.escapeHtml(src) + '" target="_blank" rel="noopener">View</a>';
+        var attachCount = row.attachmentCount || (row.hasAttachment ? 1 : 0);
+        if (attachCount > 0) {
+          var links = [];
+          var maxA = Math.min(attachCount, 3);
+          for (var li = 0; li < maxA; li += 1) {
+            var src = C.api.adminLedgerAttachmentUrl(current.slug, row.id, li);
+            var linkLabel = maxA > 1 ? "View " + (li + 1) : "View";
+            links.push('<a href="' + C.escapeHtml(src) + '" target="_blank" rel="noopener">' + linkLabel + "</a>");
+          }
+          fileCell = links.join(" · ");
         } else {
           fileCell = '<span class="muted">—</span>';
         }
         var actions = row.editable
-          ? '<button type="button" class="btn danger ghost" data-ledger-del="' + C.escapeHtml(row.id) + '">Delete</button>'
+          ? '<button type="button" class="btn danger ghost ledger-del-btn" data-ledger-del="' + C.escapeHtml(row.id) + '">Delete</button>'
           : '<span class="muted">Auto</span>';
         var typeLabel = row.type === "debit" ? "Expense" : "Credit";
         var sign = row.type === "debit" ? "−" : "+";
@@ -1543,7 +1550,6 @@ th,td{padding:11px;border-bottom:1px solid var(--line);text-align:left;font-size
   document.querySelectorAll(".tab").forEach(function (tab) {
     tab.addEventListener("click", function () {
       if (tab.dataset.tab === "customize" && !isSuperadmin()) return;
-      if (tab.dataset.tab === "ledger" && !isSuperadmin()) return;
       if (tab.dataset.tab === "srplstats" && !isSuperadmin()) return;
       switchToTab(tab.dataset.tab);
     });
@@ -1555,7 +1561,12 @@ th,td{padding:11px;border-bottom:1px solid var(--line);text-align:left;font-size
     var description = document.getElementById("ledgerDescription").value.trim();
     var entryType = document.getElementById("ledgerEntryType").value;
     var dateVal = document.getElementById("ledgerDate").value;
-    var file = document.getElementById("ledgerFile").files[0];
+    var fileInput = document.getElementById("ledgerFiles");
+    var picked = fileInput.files ? Array.prototype.slice.call(fileInput.files) : [];
+    if (picked.length > 3) {
+      toast("Choose at most 3 receipts");
+      return;
+    }
     if (!Number.isFinite(amount) || amount <= 0) {
       toast("Enter a valid amount");
       return;
@@ -1571,10 +1582,10 @@ th,td{padding:11px;border-bottom:1px solid var(--line);text-align:left;font-size
         amount: amount,
         description: description,
         occurredAt: occurredAt
-      }, file);
+      }, picked);
       document.getElementById("ledgerAmount").value = "";
       document.getElementById("ledgerDescription").value = "";
-      document.getElementById("ledgerFile").value = "";
+      document.getElementById("ledgerFiles").value = "";
       toast("Entry added");
       renderLedgerAdmin();
     } catch (err) {

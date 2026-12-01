@@ -68,13 +68,22 @@
       var amtClass = row.type === "debit" ? "amount-debit" : "amount-credit";
       var sign = row.type === "debit" ? "−" : "+";
       var receipt = "";
-      if (row.hasAttachment) {
+      var attachCount = row.attachmentCount || (row.hasAttachment ? 1 : 0);
+      if (attachCount > 0) {
         var label = row.source === "registration" ? "View receipt" : "View bill";
-        receipt =
-          '<button type="button" class="receipt-link" data-view-attachment="' + C.escapeHtml(row.id) + '"' +
-          ' data-attachment-label="' + C.escapeHtml(label) + '"' +
-          ' data-attachment-title="' + C.escapeHtml(row.description || label) + '">' +
-          C.escapeHtml(label) + "</button>";
+        var parts = [];
+        var max = Math.min(attachCount, 3);
+        for (var ai = 0; ai < max; ai += 1) {
+          var partLabel = max > 1 ? label + " " + (ai + 1) : label;
+          parts.push(
+            '<button type="button" class="receipt-link" data-view-attachment="' + C.escapeHtml(row.id) + '"' +
+            ' data-attachment-index="' + ai + '"' +
+            ' data-attachment-label="' + C.escapeHtml(partLabel) + '"' +
+            ' data-attachment-title="' + C.escapeHtml(row.description || partLabel) + '">' +
+            C.escapeHtml(partLabel) + "</button>"
+          );
+        }
+        receipt = parts.join(max > 1 ? " · " : "");
       } else if (row.source === "registration" && row.paymentGateway === "RAZORPAY") {
         receipt = '<span class="muted">Paid online</span>';
       } else {
@@ -117,7 +126,8 @@
       var entryId = btn.getAttribute("data-view-attachment");
       var title = btn.getAttribute("data-attachment-title") || "Attachment";
       var label = btn.getAttribute("data-attachment-label") || "Attachment";
-      var src = C.api.ledgerAttachmentUrl(tournamentRef, entryId);
+      var attachIndex = Number(btn.getAttribute("data-attachment-index") || 0);
+      var src = C.api.ledgerAttachmentUrl(tournamentRef, entryId, attachIndex);
       openAttachmentModal(src, title, label === "View receipt" ? "" : label);
     });
 

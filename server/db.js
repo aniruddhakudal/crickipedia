@@ -475,6 +475,28 @@ async function migrate() {
      ON ledger_entries (tournament_id, registration_id)
      WHERE source = 'registration_reversal' AND registration_id IS NOT NULL`
   );
+  await query(
+    `CREATE TABLE IF NOT EXISTS ledger_entry_attachments (
+      id BIGSERIAL PRIMARY KEY,
+      ledger_entry_id BIGINT NOT NULL REFERENCES ledger_entries(id) ON DELETE CASCADE,
+      url TEXT NOT NULL,
+      display_order INT NOT NULL DEFAULT 0
+    )`
+  );
+  await query(
+    "CREATE INDEX IF NOT EXISTS idx_ledger_attachments_entry ON ledger_entry_attachments(ledger_entry_id)"
+  );
+  await query(
+    `INSERT INTO ledger_entry_attachments (ledger_entry_id, url, display_order)
+     SELECT e.id, e.attachment_url, 0
+     FROM ledger_entries e
+     WHERE e.source = 'manual'
+       AND e.attachment_url IS NOT NULL
+       AND e.attachment_url <> ''
+       AND NOT EXISTS (
+         SELECT 1 FROM ledger_entry_attachments a WHERE a.ledger_entry_id = e.id
+       )`
+  );
   await query("ALTER TABLE registrations ADD COLUMN IF NOT EXISTS participant_name VARCHAR(150)");
   await query("ALTER TABLE registrations ADD COLUMN IF NOT EXISTS participant_dob DATE");
   await query("ALTER TABLE registrations ADD COLUMN IF NOT EXISTS participant_flat VARCHAR(30)");

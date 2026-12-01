@@ -1069,8 +1069,10 @@
     ledger: function (ref) {
       return request(apiTournamentPath(ref) + "/ledger");
     },
-    ledgerAttachmentUrl: function (ref, entryId) {
-      return apiTournamentPath(ref) + "/ledger/" + encodeURIComponent(entryId) + "/attachment";
+    ledgerAttachmentUrl: function (ref, entryId, index) {
+      var idx = index == null ? 0 : Number(index);
+      if (!Number.isFinite(idx) || idx < 0) idx = 0;
+      return apiTournamentPath(ref) + "/ledger/" + encodeURIComponent(entryId) + "/attachment/" + idx;
     },
     adminLedger: function (slug) {
       return request("/api/admin/tournaments/" + encodeURIComponent(slug) + "/ledger");
@@ -1081,25 +1083,31 @@
         body: {}
       });
     },
-    adminLedgerCreate: function (slug, fields, file) {
+    adminLedgerCreate: function (slug, fields, files) {
       var form = new FormData();
       form.append("entryType", fields.entryType || "credit");
       form.append("amount", String(fields.amount));
       form.append("description", fields.description || "");
       if (fields.occurredAt) form.append("occurredAt", fields.occurredAt);
-      if (file) form.append("attachment", file);
+      var list = files ? (Array.isArray(files) ? files : [files]) : [];
+      list.slice(0, 3).forEach(function (file) {
+        if (file) form.append("attachment", file);
+      });
       return request("/api/admin/tournaments/" + encodeURIComponent(slug) + "/ledger", {
         method: "POST",
         body: form
       });
     },
-    adminLedgerUpdate: function (slug, entryId, fields, file) {
+    adminLedgerUpdate: function (slug, entryId, fields, files) {
       var form = new FormData();
       if (fields.entryType) form.append("entryType", fields.entryType);
       if (fields.amount != null) form.append("amount", String(fields.amount));
       if (fields.description) form.append("description", fields.description);
       if (fields.occurredAt) form.append("occurredAt", fields.occurredAt);
-      if (file) form.append("attachment", file);
+      var list = files ? (Array.isArray(files) ? files : [files]) : [];
+      list.slice(0, 3).forEach(function (file) {
+        if (file) form.append("attachment", file);
+      });
       return request(
         "/api/admin/tournaments/" + encodeURIComponent(slug) + "/ledger/" + encodeURIComponent(entryId),
         { method: "PATCH", body: form }
@@ -1111,9 +1119,11 @@
         { method: "DELETE" }
       );
     },
-    adminLedgerAttachmentUrl: function (slug, entryId) {
+    adminLedgerAttachmentUrl: function (slug, entryId, index) {
+      var idx = index == null ? 0 : Number(index);
+      if (!Number.isFinite(idx) || idx < 0) idx = 0;
       return "/api/admin/tournaments/" + encodeURIComponent(slug) + "/ledger/" +
-        encodeURIComponent(entryId) + "/attachment";
+        encodeURIComponent(entryId) + "/attachment/" + idx;
     },
     clearRegistrations: function (slug) {
       return request("/api/admin/tournaments/" + encodeURIComponent(slug) + "/registrations", { method: "DELETE" });

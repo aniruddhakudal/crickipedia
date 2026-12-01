@@ -129,6 +129,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_registration_reversal
 CREATE INDEX IF NOT EXISTS idx_ledger_tournament ON ledger_entries(tournament_id);
 CREATE INDEX IF NOT EXISTS idx_ledger_occurred ON ledger_entries(tournament_id, occurred_at DESC);
 
+CREATE TABLE IF NOT EXISTS ledger_entry_attachments (
+  id BIGSERIAL PRIMARY KEY,
+  ledger_entry_id BIGINT NOT NULL REFERENCES ledger_entries(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  display_order INT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_attachments_entry ON ledger_entry_attachments(ledger_entry_id);
+
 CREATE INDEX IF NOT EXISTS idx_registrations_tournament ON registrations(tournament_id);
 CREATE INDEX IF NOT EXISTS idx_registrations_status ON registrations(status);
 CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(payment_status);

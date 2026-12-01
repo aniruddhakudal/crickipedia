@@ -80,6 +80,11 @@ function firstUploadedFile(req, fieldName) {
   return list && list[0] ? list[0] : null;
 }
 
+function allUploadedFiles(req, fieldName) {
+  const list = req.files && req.files[fieldName];
+  return Array.isArray(list) ? list : req.file && fieldName === req.file.fieldname ? [req.file] : [];
+}
+
 function snapshotUploadedFile(file) {
   if (!file) return null;
   if (file.buffer && file.buffer.length) {
@@ -1094,13 +1099,13 @@ mountTournamentRoute("get", "/roster", async (req, res) => {
   }
 });
 
-async function sendLedgerEntryAttachment(res, tournamentId, entryId) {
+async function sendLedgerEntryAttachment(res, tournamentId, entryId, attachmentIndex) {
   const row = await ledger.fetchEntryWithContext(db.query, tournamentId, entryId);
   if (!row) {
     res.status(404).end();
     return;
   }
-  const url = ledger.resolveAttachmentUrl(row);
+  const url = await ledger.resolveAttachmentUrl(db.query, row, attachmentIndex);
   if (!url) {
     res.status(404).json({ error: "No attachment for this entry" });
     return;
@@ -1143,6 +1148,38 @@ mountTournamentRoute("get", "/ledger", async (req, res) => {
   }
 });
 
+function parseLedgerAttachmentIndex(raw) {
+  if (raw == null || raw === "") return 0;
+  const index = Number(raw);
+  if (!Number.isFinite(index) || index < 0 || index > ledger.MAX_ATTACHMENTS - 1) {
+    return null;
+  }
+  return Math.floor(index);
+}
+
+mountTournamentRoute("get", "/ledger/:entryId/attachment/:index", async (req, res) => {
+  try {
+    const loaded = await loadTournamentFromParams(req.params);
+    if (!loaded) {
+      res.status(404).json({ error: "Tournament not found" });
+      return;
+    }
+    const entryId = Number(req.params.entryId);
+    if (!Number.isFinite(entryId)) {
+      res.status(400).json({ error: "Invalid entry" });
+      return;
+    }
+    const attachmentIndex = parseLedgerAttachmentIndex(req.params.index);
+    if (attachmentIndex == null) {
+      res.status(400).json({ error: "Invalid attachment" });
+      return;
+    }
+    await sendLedgerEntryAttachment(res, loaded.row.id, entryId, attachmentIndex);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 mountTournamentRoute("get", "/ledger/:entryId/attachment", async (req, res) => {
   try {
     const loaded = await loadTournamentFromParams(req.params);
@@ -1155,7 +1192,7 @@ mountTournamentRoute("get", "/ledger/:entryId/attachment", async (req, res) => {
       res.status(400).json({ error: "Invalid entry" });
       return;
     }
-    await sendLedgerEntryAttachment(res, loaded.row.id, entryId);
+    await sendLedgerEntryAttachment(res, loaded.row.id, entryId, 0);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -2066,7 +2103,7 @@ app.get("/api/admin/tournaments/:slug/registrations/:id/receipt-image", requireA
   }
 });
 
-app.get("/api/admin/tournaments/:slug/ledger", requireSuperadmin, async (req, res) => {
+app.get("/api/admin/tournaments/:slug/ledger", requireAdmin, requireTournamentAccess, async (req, res) => {
   try {
     const loaded = await db.loadTournament(req.params.slug);
     if (!loaded) {
@@ -2086,7 +2123,8 @@ app.get("/api/admin/tournaments/:slug/ledger", requireSuperadmin, async (req, re
 
 app.post(
   "/api/admin/tournaments/:slug/ledger/sync-registrations",
-  requireSuperadmin,
+  requireAdmin,
+  requireTournamentAccess,
   async (req, res) => {
     try {
       const loaded = await db.loadTournament(req.params.slug);
@@ -2110,8 +2148,9 @@ app.post(
 
 app.post(
   "/api/admin/tournaments/:slug/ledger",
-  requireSuperadmin,
-  withUpload("attachment"),
+  requireAdmin,
+  requireTournamentAccess,
+  withUploadFields([{ name: "attachment", maxCount: 3 }]),
   async (req, res) => {
     try {
       const loaded = await db.loadTournament(req.params.slug);
@@ -2125,7 +2164,7 @@ app.post(
         amount: req.body.amount,
         description: req.body.description,
         occurredAt: req.body.occurredAt
-      }, req.file || null);
+      }, allUploadedFiles(req, "attachment"));
       const row = await ledger.fetchEntryWithContext(db.query, loaded.row.id, entryId);
       res.status(201).json({ entry: ledger.entryToAdmin(row) });
     } catch (err) {
@@ -2136,8 +2175,9 @@ app.post(
 
 app.patch(
   "/api/admin/tournaments/:slug/ledger/:entryId",
-  requireSuperadmin,
-  withUpload("attachment"),
+  requireAdmin,
+  requireTournamentAccess,
+  withUploadFields([{ name: "attachment", maxCount: 3 }]),
   async (req, res) => {
     try {
       const loaded = await db.loadTournament(req.params.slug);
@@ -2160,7 +2200,7 @@ app.patch(
           description: req.body.description,
           occurredAt: req.body.occurredAt
         },
-        req.file || null
+        allUploadedFiles(req, "attachment")
       );
       const row = await ledger.fetchEntryWithContext(db.query, loaded.row.id, entryId);
       res.json({ entry: ledger.entryToAdmin(row) });
@@ -2170,7 +2210,7 @@ app.patch(
   }
 );
 
-app.delete("/api/admin/tournaments/:slug/ledger/:entryId", requireSuperadmin, async (req, res) => {
+app.delete("/api/admin/tournaments/:slug/ledger/:entryId", requireAdmin, requireTournamentAccess, async (req, res) => {
   try {
     const loaded = await db.loadTournament(req.params.slug);
     if (!loaded) {
@@ -2189,7 +2229,7 @@ app.delete("/api/admin/tournaments/:slug/ledger/:entryId", requireSuperadmin, as
   }
 });
 
-app.get("/api/admin/tournaments/:slug/ledger/:entryId/attachment", requireSuperadmin, async (req, res) => {
+app.get("/api/admin/tournaments/:slug/ledger/:entryId/attachment/:index", requireAdmin, requireTournamentAccess, async (req, res) => {
   try {
     const loaded = await db.loadTournament(req.params.slug);
     if (!loaded) {
@@ -2201,7 +2241,30 @@ app.get("/api/admin/tournaments/:slug/ledger/:entryId/attachment", requireSupera
       res.status(400).json({ error: "Invalid entry" });
       return;
     }
-    await sendLedgerEntryAttachment(res, loaded.row.id, entryId);
+    const attachmentIndex = parseLedgerAttachmentIndex(req.params.index);
+    if (attachmentIndex == null) {
+      res.status(400).json({ error: "Invalid attachment" });
+      return;
+    }
+    await sendLedgerEntryAttachment(res, loaded.row.id, entryId, attachmentIndex);
+  } catch (err) {
+    res.status(500).end();
+  }
+});
+
+app.get("/api/admin/tournaments/:slug/ledger/:entryId/attachment", requireAdmin, requireTournamentAccess, async (req, res) => {
+  try {
+    const loaded = await db.loadTournament(req.params.slug);
+    if (!loaded) {
+      res.status(404).json({ error: "Tournament not found" });
+      return;
+    }
+    const entryId = Number(req.params.entryId);
+    if (!Number.isFinite(entryId)) {
+      res.status(400).json({ error: "Invalid entry" });
+      return;
+    }
+    await sendLedgerEntryAttachment(res, loaded.row.id, entryId, 0);
   } catch (err) {
     res.status(500).end();
   }

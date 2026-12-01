@@ -1,13 +1,22 @@
 const photoStorage = require("./storage");
 
+const MAX_ATTACHMENTS = 3;
+
 function roundMoney(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
   return Math.round(n * 100) / 100;
 }
 
+function attachmentCountForRow(row) {
+  const fromTable = Number(row.attachment_count);
+  if (Number.isFinite(fromTable) && fromTable > 0) return fromTable;
+  if (row.payment_receipt_url || row.attachment_url) return 1;
+  return 0;
+}
+
 function entryToPublic(row) {
-  const hasAttachment = Boolean(row.attachment_url || row.payment_receipt_url);
+  const attachmentCount = attachmentCountForRow(row);
   return {
     id: String(row.id),
     type: row.entry_type,
@@ -15,7 +24,8 @@ function entryToPublic(row) {
     amount: roundMoney(row.amount),
     description: row.description || "",
     occurredAt: row.occurred_at,
-    hasAttachment,
+    hasAttachment: attachmentCount > 0,
+    attachmentCount,
     registrationId: row.registration_number || "",
     paymentGateway: row.gateway || ""
   };
@@ -34,7 +44,8 @@ function entryToAdmin(row) {
 async function fetchEntryWithContext(query, tournamentId, entryId) {
   const result = await query(
     `SELECT e.*, r.registration_number,
-            pay.receipt_url AS payment_receipt_url, pay.gateway
+            pay.receipt_url AS payment_receipt_url, pay.gateway,
+            (SELECT COUNT(*)::int FROM ledger_entry_attachments a WHERE a.ledger_entry_id = e.id) AS attachment_count
      FROM ledger_entries e
      LEFT JOIN registrations r ON r.id = e.registration_id
      LEFT JOIN payments pay ON pay.registration_id = r.id
@@ -44,10 +55,66 @@ async function fetchEntryWithContext(query, tournamentId, entryId) {
   return result.rows[0] || null;
 }
 
-function resolveAttachmentUrl(row) {
-  if (row.attachment_url) return row.attachment_url;
-  if (row.payment_receipt_url) return row.payment_receipt_url;
+async function listAttachmentUrls(query, entryId) {
+  const result = await query(
+    `SELECT url FROM ledger_entry_attachments
+     WHERE ledger_entry_id = $1
+     ORDER BY display_order ASC, id ASC`,
+    [entryId]
+  );
+  return result.rows.map((row) => row.url);
+}
+
+async function resolveAttachmentUrl(query, row, index) {
+  const idx = Number.isFinite(Number(index)) ? Number(index) : 0;
+  if (!row) return "";
+  if (row.source === "registration" || row.source === "registration_reversal") {
+    if (idx !== 0) return "";
+    return row.payment_receipt_url || row.attachment_url || "";
+  }
+  const urls = await listAttachmentUrls(query, row.id);
+  if (urls[idx]) return urls[idx];
+  if (idx === 0 && row.attachment_url) return row.attachment_url;
   return "";
+}
+
+async function saveEntryAttachments(query, tournamentId, entryId, files) {
+  if (!files || !files.length) return;
+  if (files.length > MAX_ATTACHMENTS) {
+    throw new Error("At most " + MAX_ATTACHMENTS + " receipts allowed");
+  }
+  const existing = await query(
+    "SELECT COUNT(*)::int AS c FROM ledger_entry_attachments WHERE ledger_entry_id = $1",
+    [entryId]
+  );
+  const already = existing.rows[0] ? Number(existing.rows[0].c) : 0;
+  if (already + files.length > MAX_ATTACHMENTS) {
+    const left = MAX_ATTACHMENTS - already;
+    throw new Error(
+      left <= 0
+        ? "This entry already has " + MAX_ATTACHMENTS + " receipts"
+        : "You can add at most " + left + " more receipt(s)"
+    );
+  }
+  let order = already;
+  for (const file of files) {
+    const url = await photoStorage.saveLedgerAttachment(tournamentId, entryId, file);
+    await query(
+      `INSERT INTO ledger_entry_attachments (ledger_entry_id, url, display_order) VALUES ($1, $2, $3)`,
+      [entryId, url, order]
+    );
+    order += 1;
+  }
+  const first = await query(
+    `SELECT url FROM ledger_entry_attachments
+     WHERE ledger_entry_id = $1
+     ORDER BY display_order ASC, id ASC
+     LIMIT 1`,
+    [entryId]
+  );
+  if (first.rows[0]) {
+    await query("UPDATE ledger_entries SET attachment_url = $2 WHERE id = $1", [entryId, first.rows[0].url]);
+  }
 }
 
 async function ensureRegistrationCredit(query, slug, registrationId) {
@@ -192,7 +259,8 @@ async function reverseAllPaidRegistrations(query, tournamentId) {
 
 async function listEntries(query, tournamentId) {
   const result = await query(
-    `SELECT e.*, r.registration_number, pay.gateway, pay.receipt_url AS payment_receipt_url
+    `SELECT e.*, r.registration_number, pay.gateway, pay.receipt_url AS payment_receipt_url,
+            (SELECT COUNT(*)::int FROM ledger_entry_attachments a WHERE a.ledger_entry_id = e.id) AS attachment_count
      FROM ledger_entries e
      LEFT JOIN registrations r ON r.id = e.registration_id
      LEFT JOIN payments pay ON pay.registration_id = r.id
@@ -224,7 +292,7 @@ async function summarize(query, tournamentId) {
   };
 }
 
-async function addManualEntry(query, tournamentId, adminId, fields, file) {
+async function addManualEntry(query, tournamentId, adminId, fields, files) {
   const entryType = fields.entryType === "debit" ? "debit" : "credit";
   const amount = roundMoney(fields.amount);
   if (amount <= 0) throw new Error("Amount must be greater than zero");
@@ -241,15 +309,14 @@ async function addManualEntry(query, tournamentId, adminId, fields, file) {
     [tournamentId, entryType, amount, description, occurredAt, adminId || null]
   );
   const entryId = inserted.rows[0].id;
-  let attachmentUrl = "";
-  if (file) {
-    attachmentUrl = await photoStorage.saveLedgerAttachment(tournamentId, entryId, file);
-    await query("UPDATE ledger_entries SET attachment_url = $2 WHERE id = $1", [entryId, attachmentUrl]);
+  const fileList = Array.isArray(files) ? files.filter(Boolean) : files ? [files] : [];
+  if (fileList.length) {
+    await saveEntryAttachments(query, tournamentId, entryId, fileList);
   }
   return entryId;
 }
 
-async function updateManualEntry(query, tournamentId, entryId, fields, file) {
+async function updateManualEntry(query, tournamentId, entryId, fields, files) {
   const row = await query(
     "SELECT id, source FROM ledger_entries WHERE id = $1 AND tournament_id = $2",
     [entryId, tournamentId]
@@ -273,19 +340,12 @@ async function updateManualEntry(query, tournamentId, entryId, fields, file) {
        description = COALESCE($5, description),
        occurred_at = COALESCE($6, occurred_at)
      WHERE id = $1 AND tournament_id = $2`,
-    [
-      entryId,
-      tournamentId,
-      entryType,
-      amount,
-      description,
-      occurredAt
-    ]
+    [entryId, tournamentId, entryType, amount, description, occurredAt]
   );
 
-  if (file) {
-    const attachmentUrl = await photoStorage.saveLedgerAttachment(tournamentId, entryId, file);
-    await query("UPDATE ledger_entries SET attachment_url = $2 WHERE id = $1", [entryId, attachmentUrl]);
+  const fileList = Array.isArray(files) ? files.filter(Boolean) : files ? [files] : [];
+  if (fileList.length) {
+    await saveEntryAttachments(query, tournamentId, entryId, fileList);
   }
 }
 
@@ -302,6 +362,7 @@ async function deleteManualEntry(query, tournamentId, entryId) {
 }
 
 module.exports = {
+  MAX_ATTACHMENTS,
   entryToPublic,
   entryToAdmin,
   fetchEntryWithContext,
