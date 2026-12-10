@@ -14,6 +14,7 @@ const whatsapp = require("./whatsapp");
 const admins = require("./admins");
 const srplStats = require("./stats/srpl");
 const ledger = require("./ledger");
+const ledgerExport = require("./ledgerExport");
 const pendingUploads = require("./pendingUploads");
 
 const PORT = Number(process.env.PORT || 3000);
@@ -1145,6 +1146,26 @@ mountTournamentRoute("get", "/ledger", async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+mountTournamentRoute("get", "/ledger/export", async (req, res) => {
+  try {
+    const loaded = await loadTournamentFromParams(req.params);
+    if (!loaded) {
+      res.status(404).json({ error: "Tournament not found" });
+      return;
+    }
+    if (loaded.tournament.status === "DRAFT" && req.query.preview !== "1") {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    await ledgerExport.streamLedgerExport(res, db.query, loaded.row.id, {
+      slug: loaded.row.slug,
+      name: loaded.tournament.name
+    });
+  } catch (err) {
+    if (!res.headersSent) res.status(500).json({ error: err.message });
   }
 });
 

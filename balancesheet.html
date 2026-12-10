@@ -35,6 +35,11 @@ button.receipt-link:hover{text-decoration:underline}
 .modal-receipt .receipt-modal-body img{max-width:100%;max-height:min(65vh,600px);width:auto;height:auto;border-radius:8px}
 .modal-head{display:flex;align-items:center;gap:10px;margin-bottom:4px}
 .modal-head h3{margin:0;flex:1;font-size:1.05rem}
+.panel-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.export-btn{border:1px solid var(--line);background:var(--surface,#fff);color:var(--green);font-weight:800;font-size:13px;padding:10px 14px;border-radius:10px;cursor:pointer;font-family:inherit}
+.export-btn:hover:not(:disabled){background:var(--input-bg,#f5f8f6)}
+.export-btn:disabled{opacity:.55;cursor:not-allowed}
+.export-hint{margin:0 0 10px}
 </style>
 </head>
 <body class="cricket-ui">
@@ -54,7 +59,11 @@ button.receipt-link:hover{text-decoration:underline}
   </div>
   <div id="loadError" class="error hidden"></div>
   <div class="panel">
-    <h2 style="margin-top:0;font-size:1.1rem">Ledger</h2>
+    <div class="panel-head">
+      <h2 style="margin:0;font-size:1.1rem">Ledger</h2>
+      <button type="button" class="btn export-btn" id="ledgerExportBtn" disabled>Export Excel &amp; receipts</button>
+    </div>
+    <p class="muted export-hint hidden" id="ledgerExportHint">Preparing download…</p>
     <div style="overflow:auto">
       <table>
         <thead>

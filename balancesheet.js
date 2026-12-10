@@ -1,6 +1,7 @@
 (function () {
   var C = window.Crickipedia;
   var tournamentRef = null;
+  var ledgerPreview = false;
 
   function qs(id) {
     return document.getElementById(id);
@@ -129,6 +130,26 @@
       var attachIndex = Number(btn.getAttribute("data-attachment-index") || 0);
       var src = C.api.ledgerAttachmentUrl(tournamentRef, entryId, attachIndex);
       openAttachmentModal(src, title, label === "View receipt" ? "" : label);
+    });
+
+    ledgerPreview = C.queryParam("preview") === "1";
+    var exportBtn = qs("ledgerExportBtn");
+    exportBtn.disabled = false;
+    exportBtn.addEventListener("click", function () {
+      if (!tournamentRef || exportBtn.disabled) return;
+      var hint = qs("ledgerExportHint");
+      exportBtn.disabled = true;
+      hint.classList.remove("hidden");
+      hint.textContent = "Preparing download…";
+      C.api.ledgerExport(tournamentRef, ledgerPreview).then(function () {
+        hint.textContent = "Download started.";
+        setTimeout(function () { hint.classList.add("hidden"); }, 3000);
+      }).catch(function (err) {
+        hint.textContent = err.message || "Export failed";
+        hint.classList.remove("hidden");
+      }).finally(function () {
+        exportBtn.disabled = false;
+      });
     });
 
     C.api.ledger(tournamentRef).then(function (data) {

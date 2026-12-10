@@ -765,7 +765,26 @@
     }
     return fetch(path, Object.assign({ credentials: "include" }, opts, { headers: headers })).then(function (res) {
       var type = res.headers.get("content-type") || "";
-      if (type.indexOf("text/csv") !== -1) return res;
+      if (type.indexOf("text/csv") !== -1) {
+        if (!res.ok) {
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            var err = new Error(data.error || "Download failed (" + res.status + ")");
+            err.status = res.status;
+            throw err;
+          });
+        }
+        return res;
+      }
+      if (type.indexOf("application/zip") !== -1 || type.indexOf("application/octet-stream") !== -1) {
+        if (!res.ok) {
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            var err = new Error(data.error || "Download failed (" + res.status + ")");
+            err.status = res.status;
+            throw err;
+          });
+        }
+        return res;
+      }
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok) {
           var fallback = res.status === 401 ? "Sign in required — open Admin and log in again"
@@ -1068,6 +1087,25 @@
     },
     ledger: function (ref) {
       return request(apiTournamentPath(ref) + "/ledger");
+    },
+    ledgerExport: function (ref, preview) {
+      var q = preview ? "?preview=1" : "";
+      return request(apiTournamentPath(ref) + "/ledger/export" + q).then(function (res) {
+        return res.blob();
+      }).then(function (blob) {
+        if (!blob || blob.size < 22) {
+          throw new Error("Export file was empty — restart the server and try again.");
+        }
+        var slug = ref.slug || (ref.tournament && ref.season ? ref.tournament + "-" + ref.season : "balance-sheet");
+        var link = document.createElement("a");
+        var objectUrl = URL.createObjectURL(blob);
+        link.href = objectUrl;
+        link.download = slug + "-balance-sheet.zip";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(objectUrl); }, 2000);
+      });
     },
     ledgerAttachmentUrl: function (ref, entryId, index) {
       var idx = index == null ? 0 : Number(index);
